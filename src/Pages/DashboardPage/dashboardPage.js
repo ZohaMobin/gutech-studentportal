@@ -9,6 +9,7 @@ import {
   DAY_NAMES, MIN_ATTENDANCE, attentionItems, clampPercent, courseRows, firstNameOf, greetingFor, hasAnyClass,
   initialsOf, nextClassAfter, overallAttendance, percent, todaysClasses,
 } from "../../utils/studentDashboard";
+import { closedOn, describeDay, todayKey } from "../../utils/closedDays";
 import "./dashboardPage.css";
 import { messageOf } from "../../utils/apiMessage";
 import ErrorState from "../../Components/ErrorState/ErrorState";
@@ -29,6 +30,8 @@ const useDashboard = () => {
     const user = readUser();
     const headers = { Authorization: `Bearer ${sessionStorage.getItem("token")}` };
     if (!user?.studentId) { setState({ status: "error", message: "Please sign in again." }); return; }
+    // Holidays and exam days. Without them the page shows the timetable as it is.
+    const closedRequest = axios.get(`${apiUrl}/api/closed-days`, { headers }).then((r) => r.data?.days || []).catch(() => []);
     const [student, results, schedule] = await Promise.allSettled([
       axios.get(`${apiUrl}/api/students/${user.studentId}`, { headers }),
       axios.get(`${apiUrl}/api/results/me`, { headers }),
@@ -40,7 +43,9 @@ const useDashboard = () => {
       return;
     }
     const resultCourses = results.status === "fulfilled" ? results.value.data?.courses || [] : [];
+    const closed = await closedRequest;
     const base = {
+      closed,
       status: "ready", user, refreshing: false, refreshFailed: false, updatedAt: new Date(),
       student: student.status === "fulfilled" ? student.value.data : null,
       results: results.status === "fulfilled" ? resultCourses : null,
@@ -66,6 +71,9 @@ const useClock = () => {
   useEffect(() => { const timer = setInterval(() => setNow(new Date()), 60000); return () => clearInterval(timer); }, []);
   return now;
 };
+
+// A weekday name is enough within a week; further off (after exams) the date is needed.
+const nextLabel = (next) => (next.daysAhead < 7 ? DAY_NAMES[next.date.getDay()] : next.date.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" }));
 
 const Skeletons = () => (
   <div className="sd" aria-busy="true">
@@ -93,12 +101,13 @@ const Dashboard = () => {
     if (state.status !== "ready") return null;
     const rows = state.results ? courseRows(state.results, state.attendance || {}) : [];
     const attendanceReady = state.attendance !== null;
-    const today = state.schedule ? todaysClasses(state.schedule, state.records, now) : [];
+    const today = state.schedule ? todaysClasses(state.schedule, state.records, now, state.closed) : [];
     return {
       rows, attendanceReady, today,
+      closedToday: closedOn(state.closed, todayKey(now)),
       overall: overallAttendance(rows),
       attention: attendanceReady ? attentionItems(rows) : [],
-      next: state.schedule && (today.length === 0 || today.every((c) => c.state === "done")) ? nextClassAfter(state.schedule, now) : null,
+      next: state.schedule && (today.length === 0 || today.every((c) => c.state === "done")) ? nextClassAfter(state.schedule, now, state.closed) : null,
       hasTimetable: state.schedule ? hasAnyClass(state.schedule) : false,
       credits: rows.reduce((sum, row) => sum + row.creditHours, 0),
     };
@@ -114,7 +123,7 @@ const Dashboard = () => {
   }
 
   const { user, student, results, schedule } = state;
-  const { rows, attendanceReady, today, overall, attention, next, hasTimetable, credits } = view;
+  const { closedToday, rows, attendanceReady, today, overall, attention, next, hasTimetable, credits } = view;
   const name = student?.userId?.name || student?.name || user?.name || "";
   const program = typeof student?.program === "object" ? student.program?.name : student?.program;
   const department = typeof student?.department === "object" ? student.department?.name : student?.department;
@@ -131,8 +140,8 @@ const Dashboard = () => {
   const open = (to, row) => { rememberCourse({ courseId: row?.id, registrationId: results?.find((c) => String(c.courseId) === row?.id)?.registrationId }); navigate(to); };
 
   const stats = [
-    { label: "Classes today", icon: CalendarClock, value: schedule ? today.length : "—", muted: !schedule || today.length === 0, note: !schedule ? "Timetable unavailable" : today.length === 0 ? "A free day" : [done && `${done} done`, live && `${live} live`, later && `${later} to come`].filter(Boolean).join(" · ") },
-    { label: "Next class", icon: Clock, value: upcoming ? to12Hour(upcoming.item.timeSlot.startTime) : next ? to12Hour(next.item.timeSlot.startTime) : "—", muted: !upcoming && !next, small: true, note: upcoming ? upcoming.item.courseId?.name : next ? `${DAY_NAMES[next.date.getDay()]} · ${next.item.courseId?.name}` : "Nothing scheduled" },
+    { label: "Classes today", icon: CalendarClock, value: schedule ? today.length : "—", muted: !schedule || today.length === 0, note: closedToday ? describeDay(closedToday) : !schedule ? "Timetable unavailable" : today.length === 0 ? "A free day" : [done && `${done} done`, live && `${live} live`, later && `${later} to come`].filter(Boolean).join(" · ") },
+    { label: "Next class", icon: Clock, value: upcoming ? to12Hour(upcoming.item.timeSlot.startTime) : next ? to12Hour(next.item.timeSlot.startTime) : "—", muted: !upcoming && !next, small: true, note: upcoming ? upcoming.item.courseId?.name : next ? `${nextLabel(next)} · ${next.item.courseId?.name}` : "Nothing scheduled" },
     { label: "Attendance", icon: UserCheck, value: !attendanceReady ? <Skeleton width="3.5rem" /> : overallPercent === null ? "—" : `${overallPercent}%`, tone: below ? "warn" : "", muted: attendanceReady && overallPercent === null, note: !attendanceReady ? "Loading" : overallPercent === null ? "Starts after your first class" : `Minimum ${Math.round(MIN_ATTENDANCE * 100)}%` },
     { label: "Courses", icon: BookOpen, value: results ? rows.length : "—", muted: !results || rows.length === 0, note: !results ? "Couldn't load" : rows.length === 0 ? "Not registered yet" : `${plural(credits, "credit hour")}` },
   ];
@@ -180,10 +189,12 @@ const Dashboard = () => {
           ) : today.length === 0 ? (
             <div className="sd-quiet is-big">
               <CalendarDays size={22} aria-hidden="true" />
-              {!hasTimetable ? (
+              {closedToday ? (
+                <><p>{describeDay(closedToday)}</p><span className="sd-note">{next ? `Next class: ${nextLabel(next)} at ${to12Hour(next.item.timeSlot.startTime)} · ${next.item.courseId?.name}` : "No classes today."}</span></>
+              ) : !hasTimetable ? (
                 <p>Your timetable isn't published yet.</p>
               ) : next ? (
-                <><p>No classes today.</p><span className="sd-note">Next: {DAY_NAMES[next.date.getDay()]} at {to12Hour(next.item.timeSlot.startTime)} · {next.item.courseId?.name}</span></>
+                <><p>No classes today.</p><span className="sd-note">Next: {nextLabel(next)} at {to12Hour(next.item.timeSlot.startTime)} · {next.item.courseId?.name}</span></>
               ) : <p>No classes today.</p>}
               {hasTimetable && <button type="button" className="sd-link" onClick={() => navigate("/main/timetable")}>Full timetable<ChevronRight size={14} aria-hidden="true" /></button>}
             </div>
