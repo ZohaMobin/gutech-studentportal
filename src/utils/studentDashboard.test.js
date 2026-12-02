@@ -122,3 +122,16 @@ test("a morning and an afternoon class of one course are separate sessions, each
   expect(todaysClasses(split, { db: [at(1, "present"), at(2, "absent")] }, evening).map((c) => c.status)).toEqual(["present", "absent"]);
   expect(todaysClasses(split, { db: [at(1, "present")] }, evening).map((c) => c.status)).toEqual(["present", null]);       // only the morning one is recorded so far: the afternoon one is not shown as present
 });
+
+describe("holidays and exam days", () => {
+  const period = (startDate, endDate = startDate) => [{ _id: "h", type: "exam", name: "Midterms", startDate, endDate }];
+  test("no classes are listed on a closed day", () => {
+    expect(todaysClasses(schedule, {}, now).length).toBeGreaterThan(0);
+    expect(todaysClasses(schedule, {}, now, period(dateKey(now)))).toEqual([]);
+  });
+  test("the next class is looked for past a long exam period", () => {
+    const next = nextClassAfter(schedule, now, period("2026-10-15", "2026-11-25"));
+    expect([next.date.getMonth(), next.date.getDate()]).toEqual([10, 26]);       // Thursday 26 November
+    expect(nextClassAfter({}, now)).toBeNull();
+  });
+});

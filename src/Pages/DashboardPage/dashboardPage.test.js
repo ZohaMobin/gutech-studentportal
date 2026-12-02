@@ -145,3 +145,15 @@ test("low marks show up in Needs your attention and turn the marks figure amber"
   await click(container.querySelector(".sd-attention button"));
   expect(mockNavigate).toHaveBeenCalledWith("/main/marks");
 });
+
+test("on a closed day the dashboard names it instead of listing classes", async () => {
+  const d = new Date(); const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  await mount({ results: { courses: [course("a", "CS-1", "Databases")] }, schedule: { [todayName]: [klass("1", "a", "Databases", "00:00", "00:01")] } });
+  const answer = axios.get.getMockImplementation();
+  axios.get.mockImplementation(async (url, ...rest) => (url.includes("/api/closed-days") ? { data: { days: [{ _id: "h", type: "exam", name: "Midterms", startDate: key, endDate: key }] } } : answer(url, ...rest)));
+  await click(container.querySelector(".sd-foot .sd-link"));
+  await wait(30);
+  expect(text()).toMatch(/Exam day: Midterms/);
+  expect(text()).toMatch(/Classes today0/);
+  expect(container.querySelector(".sd-timeline")).toBeNull();
+});

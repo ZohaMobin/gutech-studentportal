@@ -1,11 +1,14 @@
 // What the student dashboard shows, worked out from data the portal already loads: the timetable, each course's attendance
 // and the marks entered so far. Pure functions, so every rule can be tested without a screen.
+import { closedOn } from "./closedDays";
 
 export const MIN_ATTENDANCE = 0.75;       // the university's minimum
 export const PASS_PERCENT = 50;            // marks below this, on what has been graded so far, are an early warning
 const MIN_GRADED_SHARE = 0.2;              // ...but only once a fifth of the course is graded: one early quiz says little
 export const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const TITLES = new Set(["dr", "mr", "ms", "mrs", "prof", "professor", "molana", "engr", "hafiz", "syed", "syeda"]);
+
+const LOOK_AHEAD = 130;                   // days: past two of the longest holiday or exam periods
 
 const pad = (n) => String(n).padStart(2, "0");
 export const dateKey = (date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
@@ -50,8 +53,9 @@ const SAME_SESSION_GAP = 30;   // minutes: the break between consecutive periods
 // recordsByCourse: { courseId: [{ date, slotNumber, status }] }. A finished class shows how it was marked, or null if it was not yet.
 // A teacher may take one attendance for a whole session or one per period, so: with a record for every period, each period gets its own;
 // otherwise a record covers its whole session.
-export const todaysClasses = (schedule, recordsByCourse, now) => {
+export const todaysClasses = (schedule, recordsByCourse, now, closed = []) => {
   const today = dateKey(now);
+  if (closedOn(closed, today)) return [];
   const minutes = nowMinutes(now);
   const rows = classesOn(schedule, now);
   const sessionIndex = new Map();
@@ -77,9 +81,11 @@ export const todaysClasses = (schedule, recordsByCourse, now) => {
 };
 
 // The first class after `now`, on a later day when today is finished.
-export const nextClassAfter = (schedule, now) => {
-  for (let ahead = 0; ahead <= 7; ahead += 1) {
+export const nextClassAfter = (schedule, now, closed = []) => {
+  if (!hasAnyClass(schedule)) return null;
+  for (let ahead = 0; ahead <= LOOK_AHEAD; ahead += 1) {
     const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() + ahead);
+    if (closedOn(closed, dateKey(day))) continue;
     const found = classesOn(schedule, day).find(({ item }) => ahead > 0 || minutesOf(item.timeSlot.startTime) > nowMinutes(now));
     if (found) return { ...found, daysAhead: ahead, date: day };
   }
